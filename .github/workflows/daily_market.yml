@@ -3,8 +3,8 @@ run-name: "Daily market — ${{ inputs.date || 'scheduled recovery' }}"
 
 on:
   schedule:
-    # Recovery only. The external scheduler dispatches the primary 16:20 NY run.
-    - cron: "15 22 * * 1-5"
+    # Recovery only. The external scheduler dispatches the primary 20:10 NY run.
+    - cron: "15 2 * * 2-6"
   workflow_dispatch:
     inputs:
       date:

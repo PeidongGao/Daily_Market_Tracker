@@ -34,6 +34,22 @@ tracker stores `bitcoin_open`, `bitcoin_current`, `bitcoin_change`, and
 `bitcoin_change_pct`, where the current price is Yahoo Finance's current market
 price at collection time.
 
+## How 23/5 trading affects the fingerprint
+
+Nasdaq and NYSE Arca added overnight trading for listed equities beginning
+Sunday, December 6, 2026 at 9 p.m. Eastern. On a standard trading week the
+overnight window runs from 9 p.m. to 4 a.m. Eastern, Sunday through Thursday
+nights. Sunday evening's trades carry Monday's trade date. The regular equity
+session still opens at 9:30 a.m. and closes at 4 p.m. on full trading days.
+See the [Nasdaq launch notice](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-77)
+and [NYSE Arca session rules](https://www.nyse.com/publicdocs/nyse/markets/nyse-arca/rule-interpretations/2026/Extended_Hours_Trading_%28Arca_Equities%29_%2811.10.2026%29.pdf).
+
+Each fingerprint still represents one U.S. equity trade date. The S&P 500
+and Dow opening gaps compare the previous cash-index close with the next
+regular-session index open. Nasdaq-100 futures follow their own daily bar.
+The tracker does not sample overnight equity trades. Its weekday collection
+starts at 8:10 p.m. Eastern for the daily report.
+
 ## Data and outputs
 
 `data/history.csv` is the single source of truth. It has one row per U.S.
@@ -123,10 +139,10 @@ streamlit run app.py
 ## Automation and deployment
 
 The primary scheduler in `automation/scheduler/` dispatches the existing
-`.github/workflows/daily_market.yml` at 16:20 America/New_York, checks again at
-16:25, and verifies readiness at 16:30. It uses Cloudflare Workers Free and
+`.github/workflows/daily_market.yml` at 20:10 America/New_York, checks again at
+20:15, and verifies readiness at 20:20. It uses Cloudflare Workers Free and
 GitHub's standard public-repository runners; no paid service is required.
-The workflow's weekday 22:15 UTC schedule remains a recovery fallback because
+The workflow's 02:15 UTC Tuesday–Saturday schedule remains a recovery fallback because
 GitHub's native scheduled events can be delayed. See the
 [scheduler setup and credential instructions](automation/scheduler/README.md).
 Python
@@ -146,7 +162,9 @@ schema, figure paths, Python pipeline and Streamlit app remain the same.
 
 Collection after the close does not turn the eight opening gaps into closing
 returns. Bitcoin's current price is sampled at collection time, so the new
-16:20 collection window changes its snapshot timing for future records.
+20:10 Eastern collection falls on the following UTC date. Bitcoin measures
+the move since that UTC midnight (normally 10 minutes in summer or 70 minutes
+in winter at dispatch), using the actual fetch time.
 
 For Streamlit Cloud, deploy this repository with `app.py` as the entry point;
 the service installs `requirements.txt` automatically. The hosted dashboard

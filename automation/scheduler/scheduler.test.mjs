@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isMarketDay, newYorkTime, tick } from "./scheduler.mjs";
 
 const env = { SOURCE_REPO: "owner/source", MIRROR_REPO: "owner/mirror", BRANCH: "main", GITHUB_TOKEN: "test-only-secret" };
-const winter = Date.parse("2026-11-05T21:20:00Z");
+const winter = Date.parse("2026-11-06T01:10:00Z");
 const sourceCommit = "a".repeat(40), mirrorCommit = "b".repeat(40);
 const historyBlob = "c".repeat(40), png = "d".repeat(40), svg = "e".repeat(40);
 
@@ -40,9 +40,9 @@ function mock({ source = false, mirror = false, active = false, mismatch = false
 }
 
 test("Eastern schedule survives DST; wrong hour, stale date and weekends cannot dispatch", async () => {
-  assert.deepEqual(newYorkTime(Date.parse("2026-07-17T20:20:00Z")), { date: "2026-07-17", hour: 16, minute: 20 });
-  assert.deepEqual(newYorkTime(winter), { date: "2026-11-05", hour: 16, minute: 20 });
-  for (const timestamp of [Date.parse("2026-11-05T20:20:00Z"), Date.parse("2026-11-07T21:20:00Z")]) {
+  assert.deepEqual(newYorkTime(Date.parse("2026-07-18T00:10:00Z")), { date: "2026-07-17", hour: 20, minute: 10 });
+  assert.deepEqual(newYorkTime(winter), { date: "2026-11-05", hour: 20, minute: 10 });
+  for (const timestamp of [Date.parse("2026-11-06T00:10:00Z"), Date.parse("2026-11-08T01:10:00Z")]) {
     const m = mock(); assert.equal((await tick(env, timestamp, m.fetcher, timestamp)).status, "skipped"); assert.equal(m.gets.length, 0);
   }
   const m = mock(); assert.equal((await tick(env, winter, m.fetcher, winter + 86400000)).status, "skipped");

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
 import json
 import xml.etree.ElementTree as ET
@@ -95,9 +96,25 @@ if not rows:
 
 latest = rows[0]
 latest_date = latest["date"]
-st.caption(f"Latest U.S. trading day: {latest_date}")
+st.caption(f"Latest fingerprint · {latest_date} · Collection starts at 8:10 p.m. ET")
 selected_date = st.selectbox("Fingerprint date", [row["date"] for row in rows])
 selected = next(row for row in rows if row["date"] == selected_date)
+
+trade_date = date.fromisoformat(selected_date)
+if trade_date >= date(2026, 12, 7):
+    overnight_date = trade_date - timedelta(days=1)
+    st.caption(
+        f"For the {selected_date} trade date, the scheduled Nasdaq and NYSE Arca "
+        f"overnight session starts at 9 p.m. ET on {overnight_date:%a, %b %d}. "
+        "The S&P 500 and Dow gaps use the cash indexes’ regular-session opens. "
+        "Nasdaq-100 futures use their own daily bar."
+    )
+else:
+    st.caption(
+        "This fingerprint predates the Nasdaq and NYSE Arca 23/5 schedule, "
+        "which begins at 9 p.m. ET on December 6, 2026."
+    )
+
 
 @st.cache_data(show_spinner=False)
 def interactive_svg(day: str, history_contents: str) -> str:

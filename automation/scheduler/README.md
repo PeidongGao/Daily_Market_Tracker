@@ -1,8 +1,8 @@
 # Daily scheduler
 
 This scheduled-only Cloudflare Worker starts the existing GitHub Actions
-Python pipeline at 16:20 America/New_York on U.S. trading days, checks again
-at 16:25, and verifies the result at 16:30. A final recovery attempt is made
+Python pipeline at 20:10 America/New_York on U.S. trading days, checks again
+at 20:15, and verifies the result at 20:20. A final recovery attempt is made
 when the deadline is missed; a failed scheduled invocation is logged rather
 than reporting success. An already-running job is not dispatched twice.
 
@@ -10,7 +10,7 @@ Cloudflare cron expressions use UTC. The one configured expression fires at
 both possible Eastern offsets; the handler accepts only the correct New York
 hour and rejects stale invocations. Its holiday policy is checked against the
 Python collector across 2020–2035 in the test suite. Half days retain the
-16:30 readiness target. Unexpected exchange closures remain visible failures,
+20:20 readiness target. Unexpected exchange closures remain visible failures,
 matching the existing pipeline.
 
 The Worker creates no HTTP route, database, queue or storage binding. Its six
