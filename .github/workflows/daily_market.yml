@@ -36,22 +36,15 @@ jobs:
         id: market-date
         env:
           TARGET_DATE: ${{ inputs.date }}
-        run: |
-          python - <<'PY'
-          import os
-          from datetime import date
-          from scripts.fetch_data import business_today
-          target = date.fromisoformat(os.environ['TARGET_DATE']) if os.environ.get('TARGET_DATE') else business_today()
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'date={target.isoformat()}\n')
-          print(f'Market date: {target.isoformat()}')
-          PY
+        run: python -m scripts.resolve_market_date
       - name: Fetch data and generate fingerprint
+        if: steps.market-date.outputs.date != ''
         env:
           TARGET_DATE: ${{ steps.market-date.outputs.date }}
         run: |
           python scripts/daily_pipeline.py --date "$TARGET_DATE"
       - name: Commit updated history and figure
+        if: steps.market-date.outputs.date != ''
         env:
           TARGET_DATE: ${{ steps.market-date.outputs.date }}
         run: |
