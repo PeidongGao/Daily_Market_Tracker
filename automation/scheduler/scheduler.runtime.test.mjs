@@ -29,7 +29,7 @@ test("workerd can reach GitHub and dispatch; redirects never forward credentials
       if (redirect) return new Response(null, {status:302, headers:{Location:"https://untrusted.invalid/"}});
       if (request.method === "POST") {
         assert.match(request.url, /daily_market.yml\/dispatches$/);
-        assert.deepEqual(await request.json(), {ref:"main",inputs:{date:"2026-11-05"}});
+        assert.deepEqual(await request.json(), {ref:"main",inputs:{date:"2026-11-05",evening_snapshot:true}});
         return new Response(null, {status:204});
       }
       if (request.url.includes("git/ref/")) return Response.json({object:{sha:"a".repeat(40)}});

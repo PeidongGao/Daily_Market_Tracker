@@ -1,14 +1,14 @@
 """Select the target date for the canonical daily-market workflow."""
 
 import os
-from datetime import date, datetime, time
+from datetime import date, datetime
 
-from scripts.fetch_data import TIMEZONE
+from scripts.fetch_data import SNAPSHOT_TIME, TIMEZONE
 
 
 def resolve_market_date(event: str, target: str, now: datetime) -> date | None:
     local = now.astimezone(TIMEZONE)
-    if event == "schedule" and local.time() < time(20, 10):
+    if event == "schedule" and local.time() < SNAPSHOT_TIME:
         return None
     return date.fromisoformat(target) if target else local.date()
 

@@ -149,8 +149,11 @@ Python
 uses `America/New_York`, skips weekends, and treats a missing same-day S&P 500
 bar on an expected trading day as a failure. Regular NYSE holidays are listed
 in the code without an external calendar dependency; rare unplanned closures
-also fail visibly. If the date is already in `data/history.csv`, it makes no
-changes to that row, and repairs a missing PNG or SVG from the saved values.
+also fail visibly. Same-day observations collected before 20:10 New York time
+are marked provisional. The evening primary or timely recovery refetches a
+provisional row for that day and regenerates its PNG and SVG. The mirror waits
+for the final snapshot. For other existing rows the pipeline uses the saved
+values and repairs any missing figure.
 Manual GitHub Actions runs accept an optional date for backfills. The commit
 message names the resolved market date rather than the UTC commit date.
 

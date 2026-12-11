@@ -6,7 +6,7 @@ import argparse
 from datetime import date
 from pathlib import Path
 
-from fetch_data import business_today, is_us_market_holiday
+from fetch_data import PROVISIONAL_SOURCE, business_today, is_us_market_holiday
 from history import append_record, read_history, validate_record
 
 
@@ -18,6 +18,10 @@ def sync(source: Path, destination: Path, target_date: date, verify_only: bool =
         raise ValueError(f"Canonical source must contain exactly one {day} row.")
     record = matches[0]
     validate_record(record)
+    if record["source"] == PROVISIONAL_SOURCE:
+        if verify_only:
+            raise ValueError(f"Canonical {day} observation is still provisional.")
+        return {"date": day, "status": "awaiting_evening_snapshot"}
     assets = {suffix: (source / "figures" / f"{day}.{suffix}").read_bytes() for suffix in ("png", "svg")}
     if not assets["png"].startswith(b"\x89PNG\r\n\x1a\n") or b"<svg" not in assets["svg"][:4096]:
         raise ValueError("Canonical figures are not valid PNG/SVG files.")

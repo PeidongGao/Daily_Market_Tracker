@@ -52,6 +52,18 @@ Completion requires the mirror's target row and PNG/SVG Git blob hashes to
 match the source. Existing different historical rows fail visibly and are
 never overwritten; only future new dates automatically converge.
 
+Same-day collections started before 20:10 New York time carry the source label
+`Yahoo Finance (provisional)`. The Worker requests an evening snapshot even if
+that row and both figures already exist. On the same New York evening, the
+primary or native recovery refetches the observation and regenerates its PNG
+and SVG. The mirror waits for the final canonical commit. Manual retries and
+historical backfills retain their existing-row behavior. Older rows have no
+collection-time marker and remain untouched.
+
+For this change, merge the canonical workflow and collector first, then deploy
+the matching Worker from the merged commit with the existing scheduler secrets.
+The mirror workflow runs the sync script from the pinned canonical checkout.
+
 The native source schedule remains a secondary recovery path. The mirror
 uses `mirror_market.yml` to copy the canonical outputs with its own built-in
 `GITHUB_TOKEN`; no cross-repository publishing credential is needed in Actions.

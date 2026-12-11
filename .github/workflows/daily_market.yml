@@ -11,6 +11,10 @@ on:
         description: "Optional ISO date (YYYY-MM-DD) to backfill."
         required: false
         type: string
+      evening_snapshot:
+        description: "Collect today's evening snapshot and correct a provisional row."
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -41,8 +45,11 @@ jobs:
         if: steps.market-date.outputs.date != ''
         env:
           TARGET_DATE: ${{ steps.market-date.outputs.date }}
+          EVENING_SNAPSHOT: ${{ github.event_name == 'schedule' || inputs.evening_snapshot }}
         run: |
-          python scripts/daily_pipeline.py --date "$TARGET_DATE"
+          args=(--date "$TARGET_DATE")
+          if [[ "$EVENING_SNAPSHOT" == true ]]; then args+=(--evening-snapshot); fi
+          python scripts/daily_pipeline.py "${args[@]}"
       - name: Commit updated history and figure
         if: steps.market-date.outputs.date != ''
         env:
