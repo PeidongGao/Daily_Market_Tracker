@@ -6,13 +6,15 @@ import argparse
 import json
 import math
 import time
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, time as clock_time, timedelta, tzinfo
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 TIMEZONE = ZoneInfo("America/New_York")
+SNAPSHOT_TIME = clock_time(20, 10)
+PROVISIONAL_SOURCE = "Yahoo Finance (provisional)"
 YAHOO_HOSTS = ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com")
 
 # key, display label, Yahoo Finance symbol

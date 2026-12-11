@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from history import FIELDNAMES, append_record, read_history
 from sync_mirror import sync
+from fetch_data import PROVISIONAL_SOURCE
 
 
 class MirrorTests(unittest.TestCase):
@@ -45,6 +46,20 @@ class MirrorTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             sync(self.source, self.mirror, date(2026, 11, 5))
         self.assertEqual(old_bytes, (self.mirror / "data/history.csv").read_bytes())
+
+    def test_provisional_source_waits_for_final_snapshot(self):
+        history = self.source / "data/history.csv"
+        history.unlink()
+        append_record(history, dict(self.record, source=PROVISIONAL_SOURCE))
+        day = date.fromisoformat(self.record["date"])
+        self.assertEqual(sync(self.source, self.mirror, day)["status"], "awaiting_evening_snapshot")
+        self.assertFalse(self.mirror.exists())
+        with self.assertRaisesRegex(ValueError, "provisional"):
+            sync(self.source, self.mirror, day, verify_only=True)
+        history.unlink()
+        append_record(history, self.record)
+        self.assertEqual(sync(self.source, self.mirror, day)["status"], "mirrored")
+        self.assertEqual(read_history(self.mirror / "data/history.csv"), [self.record])
 
     def test_source_verification_is_read_only(self):
         result = sync(self.source, self.mirror, date(2026, 11, 5), verify_only=True)

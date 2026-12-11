@@ -9,7 +9,7 @@ const winter = Date.parse("2026-11-06T01:10:00Z");
 const sourceCommit = "a".repeat(40), mirrorCommit = "b".repeat(40);
 const historyBlob = "c".repeat(40), png = "d".repeat(40), svg = "e".repeat(40);
 
-function mock({ source = false, mirror = false, active = false, mismatch = false, badStatus = 0, sourceSvg = true } = {}) {
+function mock({ sourceLabel = "Yahoo Finance", source = false, mirror = false, active = false, mismatch = false, badStatus = 0, sourceSvg = true } = {}) {
   const posts = [], gets = [];
   const fetcher = async (url, options) => {
     assert.equal(options.headers.Authorization, "Bearer test-only-secret");
@@ -31,7 +31,9 @@ function mock({ source = false, mirror = false, active = false, mismatch = false
     }
     if (url.includes("git/blobs")) {
       const present = url.includes("owner/source") ? source : mirror;
-      return Response.json({ encoding: "base64", content: Buffer.from("date,source\n" + (present ? `2026-11-05,${mismatch && url.includes("owner/mirror") ? "different" : "Yahoo Finance"}\n` : "")).toString("base64") });
+      const label = mismatch && url.includes("owner/mirror") ? "different" : sourceLabel;
+      const csv = "date,source,value\n" + (present ? `2026-11-05,${label},1\n` : "");
+      return Response.json({ encoding: "base64", content: Buffer.from(csv).toString("base64") });
     }
     if (url.includes("/runs?")) return Response.json({ workflow_runs: active ? [{ status: "in_progress" }] : [] });
     throw new Error(`Unexpected URL ${url}`);
@@ -61,8 +63,17 @@ test("holiday policy matches the Python pipeline across 2020–2035", () => {
 test("missing source dispatches existing workflow with explicit date; 200 response supported", async () => {
   const m = mock();
   assert.equal((await tick(env, winter, m.fetcher, winter)).status, "source_dispatched");
-  assert.deepEqual(m.posts[0].body, { ref: "main", inputs: { date: "2026-11-05" } });
+  assert.deepEqual(m.posts[0].body, { ref: "main", inputs: { date: "2026-11-05", evening_snapshot: true } });
   assert.match(m.posts[0].url, /owner\/source\/actions\/workflows\/daily_market.yml\/dispatches$/);
+});
+
+test("a provisional row with both figures still needs the evening primary", async () => {
+  for (const sourceLabel of ["Yahoo Finance (provisional)", '"Yahoo Finance (provisional)"']) {
+    const m = mock({ sourceLabel, source: true, mirror: true });
+    assert.equal((await tick(env, winter, m.fetcher, winter)).status, "source_dispatched");
+    assert.deepEqual(m.posts[0].body.inputs, { date: "2026-11-05", evening_snapshot: true });
+    assert.ok(m.gets.every(url => !url.includes("owner/mirror")));
+  }
 });
 
 test("a running workflow prevents duplicate dispatch; absent SVG is incomplete", async () => {

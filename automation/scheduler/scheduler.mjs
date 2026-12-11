@@ -103,7 +103,11 @@ export async function snapshot(api, repo, branch, date) {
   const rows = csv.split(/\r?\n/).filter(line => line.startsWith(`${date},`) || line.startsWith(`"${date}",`));
   if (rows.length > 1) throw new Error(`Duplicate target date in ${repo}`);
   const png = files.get(`figures/${date}.png`), svg = files.get(`figures/${date}.svg`);
-  return { commit, row: rows[0] ?? null, png, svg, complete: rows.length === 1 && Boolean(png && svg) };
+  // The collector writes this source label for same-day observations taken before 20:10 NY.
+  const row = rows[0] ?? null;
+  const source = row?.split(",", 2)[1];
+  const provisional = source === "Yahoo Finance (provisional)" || source === '"Yahoo Finance (provisional)"';
+  return { commit, row, png, svg, complete: Boolean(row && png && svg && !provisional) };
 }
 
 async function hasActiveRun(api, repo, workflow, branch) {
@@ -128,7 +132,7 @@ export async function tick(env, timestamp, fetcher = fetch, now = Date.now()) {
       if (when.minute === 20) throw new Error(`Deadline missed: canonical ${date} workflow still running`);
       return { status: "source_running", date };
     }
-    await sourceApi(`/repos/${env.SOURCE_REPO}/actions/workflows/daily_market.yml/dispatches`, { ref: branch, inputs: { date } });
+    await sourceApi(`/repos/${env.SOURCE_REPO}/actions/workflows/daily_market.yml/dispatches`, { ref: branch, inputs: { date, evening_snapshot: true } });
     if (when.minute === 20) throw new Error(`Deadline missed: canonical ${date} incomplete; final recovery dispatched`);
     return { status: "source_dispatched", date };
   }
