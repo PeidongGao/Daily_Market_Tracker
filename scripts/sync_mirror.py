@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date
+import os
+from datetime import date, datetime
 from pathlib import Path
 
-from fetch_data import PROVISIONAL_SOURCE, business_today, is_us_market_holiday
+from fetch_data import PROVISIONAL_SOURCE, SNAPSHOT_TIME, TIMEZONE, is_us_market_holiday, previous_session
 from history import append_record, read_history, validate_record
+
+
+def mirror_date(event: str, now: datetime) -> date:
+    """A delayed scheduled copy can verify yesterday without taking a new BTC quote."""
+    local = now.astimezone(TIMEZONE)
+    if event == "schedule" and local.time() < SNAPSHOT_TIME:
+        return previous_session(local.date())
+    return local.date()
 
 
 def sync(source: Path, destination: Path, target_date: date, verify_only: bool = False) -> dict:
@@ -47,9 +56,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--destination-root", type=Path, required=True)
-    parser.add_argument("--date", type=date.fromisoformat, default=business_today())
+    parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--verify-source-only", action="store_true")
     args = parser.parse_args()
+    if args.date is None:
+        args.date = mirror_date(os.getenv("GITHUB_EVENT_NAME", ""), datetime.now(TIMEZONE))
     if args.date.weekday() >= 5 or is_us_market_holiday(args.date):
         print({"date": args.date.isoformat(), "status": "market_closed"})
     else:

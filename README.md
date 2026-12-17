@@ -140,14 +140,17 @@ streamlit run app.py
 
 The primary scheduler in `automation/scheduler/` dispatches the existing
 `.github/workflows/daily_market.yml` at 20:10 America/New_York, checks again at
-20:15, and verifies readiness at 20:20. It uses Cloudflare Workers Free and
+20:15, and verifies readiness at 20:20. It rechecks at minutes 15, 20 and
+25 of the next two hours, dispatching only missing work. It uses Cloudflare Workers Free and
 GitHub's standard public-repository runners; no paid service is required.
 The workflow's 02:15 UTC Tuesday–Saturday schedule remains a recovery fallback because
 GitHub's native scheduled events can be delayed. See the
 [scheduler setup and credential instructions](automation/scheduler/README.md).
 Python
 uses `America/New_York`, skips weekends, and treats a missing same-day S&P 500
-bar on an expected trading day as a failure. Regular NYSE holidays are listed
+bar on an expected trading day as a failure. If the requested session or
+required prices are missing, the collector tries both Yahoo hosts and a
+second daily chart window before failing. Regular NYSE holidays are listed
 in the code without an external calendar dependency; rare unplanned closures
 also fail visibly. Same-day observations collected before 20:10 New York time
 are marked provisional. The evening primary or timely recovery refetches a

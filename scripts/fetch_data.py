@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import time
 from datetime import UTC, date, datetime, time as clock_time, timedelta, tzinfo
@@ -118,100 +119,100 @@ def get_json(url: str, attempts: int = 3, timeout: int = 20) -> dict:
     raise DataUnavailable(f"Yahoo request failed: {last_error}") from last_error
 
 
-def fetch_daily_bars(
-    symbol: str, bar_timezone: tzinfo = TIMEZONE, require_close: bool = True
-) -> list[dict[str, float | date]]:
-    """Return recent Yahoo daily bars with dates interpreted in bar_timezone."""
-    params = urlencode({"range": "10d", "interval": "1d", "includePrePost": "false"})
-    path = f"/v8/finance/chart/{symbol}?{params}"
-    payload: dict | None = None
-    last_error: Exception | None = None
+def _chart_result(symbol: str, params: dict, parse):
+    """Accept a host only after its data passes the caller's checks."""
+    errors = []
     for host in YAHOO_HOSTS:
         try:
-            payload = get_json(f"{host}{path}")
-            break
-        except DataUnavailable as error:
-            last_error = error
-    if payload is None:
-        raise DataUnavailable(f"Yahoo unavailable for {symbol}: {last_error}")
+            url = f"/v8/finance/chart/{symbol}?{urlencode(params)}"
+            payload = get_json(host + url)
+            chart = payload.get("chart") or {}
+            if chart.get("error") or not chart.get("result"):
+                raise DataUnavailable(chart.get("error") or "no chart data")
+            return parse(chart["result"][0])
+        except (DataUnavailable, AttributeError, IndexError, KeyError, TypeError,
+                ValueError, OverflowError, OSError) as error:
+            errors.append(f"{host} ({params['range']}): {error}")
+            logging.warning("%s: %s", symbol, errors[-1])
+    raise DataUnavailable(f"{symbol}: " + "; ".join(errors))
 
-    chart = payload.get("chart") or {}
-    if chart.get("error"):
-        raise DataUnavailable(f"Yahoo error for {symbol}: {chart['error']}")
-    results = chart.get("result") or []
-    if not results:
-        raise DataUnavailable(f"Yahoo returned no chart data for {symbol}.")
 
-    result = results[0]
-    quote = (result.get("indicators") or {}).get("quote") or []
-    if not quote:
-        raise DataUnavailable(f"Yahoo returned no price fields for {symbol}.")
+def _price(value) -> float:
+    price = float(value)
+    if not math.isfinite(price) or price <= 0:
+        raise DataUnavailable("invalid price")
+    return price
 
-    timestamps = result.get("timestamp") or []
-    opens = quote[0].get("open") or []
-    closes = quote[0].get("close") or []
-    bars: list[dict[str, float | date]] = []
-    if require_close:
-        for timestamp, open_, close in zip(timestamps, opens, closes, strict=True):
-            if open_ is None or close is None:
-                continue
-            bars.append(
-                {
-                    "date": datetime.fromtimestamp(timestamp, bar_timezone).date(),
-                    "open": float(open_),
-                    "close": float(close),
-                }
-            )
-    else:
-        for timestamp, open_ in zip(timestamps, opens, strict=True):
-            if open_ is None:
-                continue
+
+def previous_session(day: date) -> date:
+    day -= timedelta(days=1)
+    while day.weekday() >= 5 or is_us_market_holiday(day):
+        day -= timedelta(days=1)
+    return day
+
+
+def fetch_daily_bars(
+    symbol: str, bar_timezone: tzinfo = TIMEZONE, require_close: bool = True,
+    *, target: date | None = None,
+) -> list[dict[str, float | date]]:
+    """Check the requested session before accepting a daily chart."""
+    def parse(result):
+        quote = result["indicators"]["quote"][0]
+        timestamps = result.get("timestamp") or []
+        opens = quote.get("open") or []
+        closes = quote.get("close") or []
+        if len(timestamps) != len(opens) or (require_close and len(closes) != len(opens)):
+            raise DataUnavailable("inconsistent daily price arrays")
+        times = [datetime.fromtimestamp(t, bar_timezone) for t in timestamps]
+        days = [t.date() for t in times]
+        if target is not None:
+            # Futures and DXY can append the next session's live quote on the
+            # same NY evening. Never use it in place of the earlier daily bar.
+            overnight = symbol.endswith("=F") or symbol == "DX-Y.NYB"
+            matches = [i for i, t in enumerate(times) if t.date() == target
+                       and not (overnight and t.hour >= 18)]
+            if len(matches) != 1:
+                raise DataUnavailable(f"expected one {target} bar, latest={max(times, default=None)}")
+            i = matches[0]
+            if not require_close:
+                return [{"date": target, "open": _price(opens[i])}]
+            if not i or days[i - 1] >= target or days != sorted(days):
+                raise DataUnavailable(f"missing or unordered prior session for {target}")
+            if symbol in ("^GSPC", "^DJI") and days[i - 1] != previous_session(target):
+                raise DataUnavailable(f"unexpected prior session {days[i - 1]} for {target}")
+            # A missing prior close must never cause a jump to an older bar.
+            # Today's close plays no part in the opening gap.
+            if opens[i] is None or closes[i - 1] is None:
+                raise DataUnavailable(f"missing {target} open or {days[i - 1]} close")
+            return [{"date": days[i - 1], "close": _price(closes[i - 1])},
+                    {"date": target, "open": _price(opens[i])}]
+
+        bars = []
+        for i, day in enumerate(days):
             try:
-                daily_open = float(open_)
-            except (TypeError, ValueError):
+                bar = {"date": day, "open": _price(opens[i])}
+                if require_close:
+                    bar["close"] = _price(closes[i])
+            except (TypeError, ValueError, DataUnavailable):
                 continue
-            if not math.isfinite(daily_open) or daily_open <= 0:
-                continue
-            bars.append(
-                {
-                    "date": datetime.fromtimestamp(timestamp, bar_timezone).date(),
-                    "open": daily_open,
-                }
-            )
-    if not bars:
-        raise DataUnavailable(f"Yahoo returned no usable daily bars for {symbol}.")
-    return sorted(bars, key=lambda bar: bar["date"])
+            bars.append(bar)
+        if not bars:
+            raise DataUnavailable(f"Yahoo returned no usable daily bars for {symbol}.")
+        return sorted(bars, key=lambda bar: bar["date"])
+
+    for window in ("10d", "1mo"):
+        try:
+            params = {"range": window, "interval": "1d", "includePrePost": "false"}
+            return _chart_result(symbol, params, parse)
+        except DataUnavailable:
+            if window == "1mo":
+                raise
 
 
 def fetch_current_price(symbol: str) -> float:
-    """Return Yahoo Finance's current regular-market price for one symbol."""
-    params = urlencode({"range": "1d", "interval": "1m", "includePrePost": "false"})
-    path = f"/v8/finance/chart/{symbol}?{params}"
-    payload: dict | None = None
-    last_error: Exception | None = None
-    for host in YAHOO_HOSTS:
-        try:
-            payload = get_json(f"{host}{path}")
-            break
-        except DataUnavailable as error:
-            last_error = error
-    if payload is None:
-        raise DataUnavailable(f"Yahoo unavailable for {symbol}: {last_error}")
-
-    chart = payload.get("chart") or {}
-    if chart.get("error"):
-        raise DataUnavailable(f"Yahoo error for {symbol}: {chart['error']}")
-    results = chart.get("result") or []
-    if not results:
-        raise DataUnavailable(f"Yahoo returned no chart data for {symbol}.")
-
-    try:
-        current = float((results[0].get("meta") or {})["regularMarketPrice"])
-    except (KeyError, TypeError, ValueError) as error:
-        raise DataUnavailable(f"Yahoo returned no current market price for {symbol}.") from error
-    if not math.isfinite(current):
-        raise DataUnavailable(f"Yahoo returned a non-finite current market price for {symbol}.")
-    return current
+    """Use a valid current price, including when the first host returns empty metadata."""
+    params = {"range": "1d", "interval": "1m", "includePrePost": "false"}
+    return _chart_result(symbol, params, lambda result: _price(result["meta"]["regularMarketPrice"]))
 
 
 def gap_fields(bars: list[dict[str, float | date]], target_date: date) -> dict[str, float]:
@@ -262,15 +263,13 @@ def fetch_record(target_date: date) -> dict[str, str]:
 
     record = {"date": target_date.isoformat(), "source": "Yahoo Finance"}
     for key, label, symbol in INSTRUMENTS:
-        bars = fetch_daily_bars(
-            symbol,
-            UTC if key == "bitcoin" else TIMEZONE,
-            require_close=key != "bitcoin",
-        )
         try:
             if key == "bitcoin":
+                utc_day = datetime.now(UTC).date()
+                bars = fetch_daily_bars(symbol, UTC, require_close=False, target=utc_day)
                 values = bitcoin_change_fields(bars, fetch_current_price(symbol))
             else:
+                bars = fetch_daily_bars(symbol, target=target_date)
                 values = gap_fields(bars, target_date)
         except DataUnavailable as error:
             raise DataUnavailable(f"{label}: {error}") from error

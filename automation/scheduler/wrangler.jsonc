@@ -13,7 +13,7 @@
     "BRANCH": "main"
   },
   "triggers": {
-    // UTC covers both Eastern offsets; the handler accepts only 20:10/15/20 NY.
-    "crons": ["10,15,20 0,1 * * TUE-SAT"]
+    // UTC covers both Eastern offsets; the handler accepts only 20:10/15/20 and 21/22:15/20/25 NY.
+    "crons": ["10,15,20,25 0,1,2,3 * * TUE-SAT"]
   }
 }
