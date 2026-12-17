@@ -2,9 +2,16 @@
 
 This scheduled-only Cloudflare Worker starts the existing GitHub Actions
 Python pipeline at 20:10 America/New_York on U.S. trading days, checks again
-at 20:15, and verifies the result at 20:20. A final recovery attempt is made
+at 20:15, and verifies the result at 20:20. A recovery attempt is made
 when the deadline is missed; a failed scheduled invocation is logged rather
 than reporting success. An already-running job is not dispatched twice.
+
+At minutes 15, 20 and 25 of both 21:00 and 22:00 New York time the Worker repeats the same
+source, mirror and verification checks independently of GitHub cron delays.
+Complete days require no writes. The native GitHub schedules remain enabled.
+Before 20:10 the next day, a delayed native mirror run checks the previous
+trading session. The collector still skips these late runs to avoid assigning
+a fresh Bitcoin quote to a past session.
 
 Cloudflare cron expressions use UTC. The one configured expression fires at
 both possible Eastern offsets; the handler accepts only the correct New York
@@ -13,7 +20,7 @@ Python collector across 2020–2035 in the test suite. Half days retain the
 20:20 readiness target. Unexpected exchange closures remain visible failures,
 matching the existing pipeline.
 
-The Worker creates no HTTP route, database, queue or storage binding. Its six
+The Worker creates no HTTP route, database, queue or storage binding. Its sixteen
 weekday cron invocations fit Workers Free. Standard Ubuntu Actions runners
 remain free because both repositories are public. No paid plan is required;
 do not upgrade a Cloudflare subscription for this component. Shared account

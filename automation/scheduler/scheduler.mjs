@@ -118,7 +118,10 @@ async function hasActiveRun(api, repo, workflow, branch) {
 
 export async function tick(env, timestamp, fetcher = fetch, now = Date.now()) {
   const when = newYorkTime(timestamp), current = newYorkTime(now);
-  if (when.date !== current.date || when.hour !== 20 || ![10, 15, 20].includes(when.minute) || !isMarketDay(when.date)) {
+  const primary = when.hour === 20 && [10, 15, 20].includes(when.minute);
+  const recovery = [21, 22].includes(when.hour) && [15, 20, 25].includes(when.minute);
+  const deadline = (primary && when.minute === 20) || (recovery && when.minute === 25);
+  if (when.date !== current.date || !(primary || recovery) || !isMarketDay(when.date)) {
     return { status: "skipped", date: when.date };
   }
   const sourceToken = env.SOURCE_GITHUB_TOKEN || env.GITHUB_TOKEN;
@@ -129,11 +132,11 @@ export async function tick(env, timestamp, fetcher = fetch, now = Date.now()) {
   const source = await snapshot(sourceApi, env.SOURCE_REPO, branch, date);
   if (!source.complete) {
     if (await hasActiveRun(sourceApi, env.SOURCE_REPO, "daily_market.yml", branch)) {
-      if (when.minute === 20) throw new Error(`Deadline missed: canonical ${date} workflow still running`);
+      if (deadline) throw new Error(`Deadline missed: canonical ${date} workflow still running`);
       return { status: "source_running", date };
     }
     await sourceApi(`/repos/${env.SOURCE_REPO}/actions/workflows/daily_market.yml/dispatches`, { ref: branch, inputs: { date, evening_snapshot: true } });
-    if (when.minute === 20) throw new Error(`Deadline missed: canonical ${date} incomplete; final recovery dispatched`);
+    if (deadline) throw new Error(`Deadline missed: canonical ${date} incomplete; recovery dispatched`);
     return { status: "source_dispatched", date };
   }
   const mirror = await snapshot(mirrorApi, env.MIRROR_REPO, branch, date);
@@ -142,13 +145,13 @@ export async function tick(env, timestamp, fetcher = fetch, now = Date.now()) {
   }
   if (mirror.row && mirror.row !== source.row) throw new Error(`Mirror conflict for ${date}; historical rows will not be overwritten`);
   if (await hasActiveRun(mirrorApi, env.MIRROR_REPO, "mirror_market.yml", branch)) {
-    if (when.minute === 20) throw new Error(`Deadline missed: mirror ${date} workflow still running`);
+    if (deadline) throw new Error(`Deadline missed: mirror ${date} workflow still running`);
     return { status: "mirror_running", date };
   }
   await mirrorApi(`/repos/${env.MIRROR_REPO}/actions/workflows/mirror_market.yml/dispatches`, {
     ref: branch, inputs: { date, source_ref: source.commit },
   });
-  if (when.minute === 20) throw new Error(`Deadline missed: mirror ${date} incomplete; final recovery dispatched`);
+  if (deadline) throw new Error(`Deadline missed: mirror ${date} incomplete; recovery dispatched`);
   return { status: "mirror_dispatched", date, source_commit: source.commit };
 }
 

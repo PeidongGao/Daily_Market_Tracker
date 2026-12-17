@@ -123,3 +123,27 @@ test("GitHub redirects fail closed without dispatch or credential disclosure", a
     assert.equal(m.posts.length, 0);
   }
 });
+
+test("late recovery dispatches only missing stages and verifies exact outputs", async () => {
+  const late = winter + 65 * 60000; // 21:15 NY
+  for (const [offset, state, expected] of [
+    [0, {}, "source_dispatched"], [0, { active: true }, "source_running"],
+    [5, { source: true }, "mirror_dispatched"],
+    [0, { source: true, mirror: true }, "complete"],
+    [10, { source: true, mirror: true }, "complete"],
+    [60, {}, "source_dispatched"], [65, { source: true }, "mirror_dispatched"],
+    [70, { source: true, mirror: true }, "complete"],
+    [-5, {}, "skipped"], [15, {}, "skipped"], [120, {}, "skipped"],
+  ]) {
+    const m = mock(state), t = late + offset * 60000;
+    assert.equal((await tick(env, t, m.fetcher, t)).status, expected);
+    assert.equal(m.posts.length, expected.endsWith("_dispatched") ? 1 : 0);
+    if (expected === "mirror_dispatched") assert.equal(m.posts[0].body.inputs.source_ref, sourceCommit);
+  }
+  const end = late + 10 * 60000;
+  await assert.rejects(tick(env, end, mock({ active: true }).fetcher, end), /Deadline missed/);
+  const summer = Date.parse("2026-07-18T01:15:00Z");
+  const m = mock();
+  assert.equal((await tick(env, summer, m.fetcher, summer)).status, "source_dispatched");
+  assert.equal(m.posts[0].body.inputs.date, "2026-07-17");
+});
