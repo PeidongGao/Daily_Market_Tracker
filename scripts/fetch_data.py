@@ -132,7 +132,7 @@ def _chart_result(symbol: str, params: dict, parse):
             return parse(chart["result"][0])
         except (DataUnavailable, AttributeError, IndexError, KeyError, TypeError,
                 ValueError, OverflowError, OSError) as error:
-            errors.append(f"{host} ({params['range']}): {error}")
+            errors.append(f"{host} ({params.get('range', 'session window')}): {error}")
             logging.warning("%s: %s", symbol, errors[-1])
     raise DataUnavailable(f"{symbol}: " + "; ".join(errors))
 
@@ -156,6 +156,8 @@ def fetch_daily_bars(
     *, target: date | None = None,
 ) -> list[dict[str, float | date]]:
     """Check the requested session before accepting a daily chart."""
+    overnight = symbol.endswith("=F") or symbol == "DX-Y.NYB"
+
     def parse(result):
         quote = result["indicators"]["quote"][0]
         timestamps = result.get("timestamp") or []
@@ -168,7 +170,6 @@ def fetch_daily_bars(
         if target is not None:
             # Futures and DXY can append the next session's live quote on the
             # same NY evening. Never use it in place of the earlier daily bar.
-            overnight = symbol.endswith("=F") or symbol == "DX-Y.NYB"
             matches = [i for i, t in enumerate(times) if t.date() == target
                        and not (overnight and t.hour >= 18)]
             if len(matches) != 1:
@@ -178,13 +179,33 @@ def fetch_daily_bars(
                 return [{"date": target, "open": _price(opens[i])}]
             if not i or days[i - 1] >= target or days != sorted(days):
                 raise DataUnavailable(f"missing or unordered prior session for {target}")
-            if symbol in ("^GSPC", "^DJI") and days[i - 1] != previous_session(target):
-                raise DataUnavailable(f"unexpected prior session {days[i - 1]} for {target}")
-            # A missing prior close must never cause a jump to an older bar.
-            # Today's close plays no part in the opening gap.
-            if opens[i] is None or closes[i - 1] is None:
-                raise DataUnavailable(f"missing {target} open or {days[i - 1]} close")
-            return [{"date": days[i - 1], "close": _price(closes[i - 1])},
+            # Some evening responses copy the next live bar into the
+            # unfinished daily slot as well as appending it under a late time.
+            if overnight and closes[i] is None:
+                for j in range(i + 1, len(times)):
+                    if (days[j] == target and times[j].hour >= 18
+                            and all(quote[k][i] == quote[k][j]
+                                    for k in ("open", "high", "low") if k in quote)):
+                        raise DataUnavailable(f"evening quote duplicated into {target}")
+
+            prior = i - 1
+            # DXY sometimes inserts an all-null Sunday before Monday.
+            # Require Friday, or the prior session if Friday was closed.
+            if symbol == "DX-Y.NYB" and target.weekday() == 0 and days[prior].weekday() >= 5:
+                while prior >= 0 and days[prior].weekday() >= 5:
+                    prices = (quote[k][prior] for k in ("open", "high", "low", "close") if k in quote)
+                    volume = quote["volume"][prior] if "volume" in quote else None
+                    if any(price is not None for price in prices) or volume not in (None, 0):
+                        raise DataUnavailable(f"nonempty weekend quote on {days[prior]}")
+                    prior -= 1
+                friday = target - timedelta(days=3)
+                if prior < 0 or days[prior] not in (friday, previous_session(target)):
+                    raise DataUnavailable(f"missing prior session before {target}")
+            if symbol in ("^GSPC", "^DJI") and days[prior] != previous_session(target):
+                raise DataUnavailable(f"unexpected prior session {days[prior]} for {target}")
+            if opens[i] is None or closes[prior] is None:
+                raise DataUnavailable(f"missing {target} open or {days[prior]} close")
+            return [{"date": days[prior], "close": _price(closes[prior])},
                     {"date": target, "open": _price(opens[i])}]
 
         bars = []
@@ -200,12 +221,18 @@ def fetch_daily_bars(
             raise DataUnavailable(f"Yahoo returned no usable daily bars for {symbol}.")
         return sorted(bars, key=lambda bar: bar["date"])
 
-    for window in ("10d", "1mo"):
+    windows = [{"range": "10d"}, {"range": "1mo"}]
+    if overnight and target is not None:
+        # End the request before the next session, even across DST changes.
+        end = datetime.combine(target, clock_time(18), TIMEZONE)
+        windows.insert(0, {"period1": int((end - timedelta(days=10)).timestamp()),
+                           "period2": int(end.timestamp())})
+    for window in windows:
         try:
-            params = {"range": window, "interval": "1d", "includePrePost": "false"}
+            params = {**window, "interval": "1d", "includePrePost": "false"}
             return _chart_result(symbol, params, parse)
         except DataUnavailable:
-            if window == "1mo":
+            if window == windows[-1]:
                 raise
 
 
