@@ -1,0 +1,30 @@
+name: Save daytime market opens
+on:
+  schedule:
+    # Two chances before the evening rollover. The script checks New York time.
+    - cron: "41 14,16 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Read opening pairs without writing market history
+        id: snapshot
+        run: python scripts/capture_opens.py .session-opens.json "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.snapshot.outputs.date != ''
+        with:
+          path: .session-opens.json
+          key: market-opens-v1-${{ steps.snapshot.outputs.date }}-${{ github.run_id }}

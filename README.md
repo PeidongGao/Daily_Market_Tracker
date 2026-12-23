@@ -146,11 +146,20 @@ GitHub's standard public-repository runners; no paid service is required.
 The workflow's 02:15 UTC Tuesday–Saturday schedule remains a recovery fallback because
 GitHub's native scheduled events can be delayed. See the
 [scheduler setup and credential instructions](automation/scheduler/README.md).
-Python
-uses `America/New_York`, skips weekends, and treats a missing same-day S&P 500
-bar on an expected trading day as a failure. If the requested session or
-required prices are missing, the collector tries both Yahoo hosts and a
-second daily chart window before failing. Regular NYSE holidays are listed
+
+The read-only `capture_opens.yml` job requests the eight non-Bitcoin pairs
+at 14:41 and 16:41 UTC on weekdays. It saves a dated Actions cache only
+between 09:35 and 17:00 New York time on a trading day. It never commits
+history, creates charts or samples Bitcoin.
+
+The evening collector tries both Yahoo hosts and multiple daily windows.
+If a daily open is missing or overwritten by an evening quote, it can use a
+validated same-day backup. Without one it requires a verified prior daily
+close and matching 1-minute and 5-minute opens at the exact New York session
+start. Sunday futures and dollar-index opens require a daily observation.
+An unavailable or conflicting fallback fails visibly. No stale dates or
+later intraday prices are substituted. The usual Bitcoin window is unchanged.
+Regular NYSE holidays are listed
 in the code without an external calendar dependency; rare unplanned closures
 also fail visibly. Same-day observations collected before 20:10 New York time
 are marked provisional. The evening primary or timely recovery refetches a

@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import math
+import os
 import time
 from datetime import UTC, date, datetime, time as clock_time, timedelta, tzinfo
 from urllib.error import HTTPError, URLError
@@ -151,11 +152,79 @@ def previous_session(day: date) -> date:
     return day
 
 
+# These are the exact first bars used by the fallback, in New York time.
+# Never substitute the first available quote after a missing opening minute.
+_INTRADAY_OPENS = {
+    "^GSPC": (0, 9, 30), "^DJI": (0, 9, 30),
+    "^VIX": (0, 3, 15), "^TNX": (0, 8, 20),
+    "NQ=F": (1, 18, 0), "CL=F": (1, 18, 0), "GC=F": (1, 18, 0),
+    "DX-Y.NYB": (1, 19, 45),
+}
+
+
+def _intraday_open(symbol: str, target: date) -> float:
+    """Require the same opening print in the 1m and 5m series."""
+    offset, hour, minute = _INTRADAY_OPENS[symbol]
+    if offset and target.weekday() == 0:
+        # Sunday session times / contract rolls can differ from weekday bars.
+        raise DataUnavailable("Sunday opening requires a daily observation")
+    start = datetime.combine(target - timedelta(days=offset), clock_time(hour, minute), TIMEZONE)
+    stamp = int(start.timestamp())
+
+    def opening(interval):
+        def parse(result):
+            meta = result["meta"]
+            if meta["symbol"] != symbol or meta["dataGranularity"] != interval:
+                raise DataUnavailable("wrong intraday instrument or interval")
+            times = result["timestamp"]
+            opens = result["indicators"]["quote"][0]["open"]
+            if len(times) != len(opens) or times.count(stamp) != 1:
+                raise DataUnavailable(f"missing or duplicate opening minute {start.isoformat()}")
+            return _price(opens[times.index(stamp)])
+
+        params = {"period1": stamp - 900, "period2": stamp + 1800,
+                  "interval": interval, "includePrePost": "false"}
+        return _chart_result(symbol, params, parse)
+
+    price = opening("1m")
+    if price != opening("5m"):
+        raise DataUnavailable(f"conflicting opening prices for {symbol} on {target}")
+    logging.info("%s: verified %s open on 1m and 5m bars", symbol, start.isoformat())
+    return price
+
+
+def _saved_pair(symbol: str, target: date) -> list[dict[str, float | date]] | None:
+    """Accept only a pre-roll snapshot of the requested instrument and date."""
+    path = os.environ.get("SESSION_OPEN_FILE")
+    if not path or symbol not in _INTRADAY_OPENS:
+        return None
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        captured = datetime.fromisoformat(data["captured_at"])
+        if captured.tzinfo is None:
+            return None
+        local = captured.astimezone(TIMEZONE)
+        if (data["date"] != target.isoformat() or local.date() != target
+                or not clock_time(9, 35) <= local.time() < clock_time(17)):
+            return None
+        item = data["bars"][symbol]
+        prior = date.fromisoformat(item["previous_date"])
+        if prior != previous_session(target):
+            return None
+        return [{"date": prior, "close": _price(item["previous_close"])},
+                {"date": target, "open": _price(item["open"])}]
+    except (KeyError, ValueError, TypeError, OSError, OverflowError, DataUnavailable) as exc:
+        logging.warning("%s: no usable saved opening pair: %s", symbol, exc)
+        return None
+
+
 def fetch_daily_bars(
     symbol: str, bar_timezone: tzinfo = TIMEZONE, require_close: bool = True,
-    *, target: date | None = None,
+    *, target: date | None = None, recover: bool = False,
 ) -> list[dict[str, float | date]]:
     """Check the requested session before accepting a daily chart."""
+    prior_closes: set[float] = set()
     overnight = symbol.endswith("=F") or symbol == "DX-Y.NYB"
 
     def parse(result):
@@ -179,15 +248,6 @@ def fetch_daily_bars(
                 return [{"date": target, "open": _price(opens[i])}]
             if not i or days[i - 1] >= target or days != sorted(days):
                 raise DataUnavailable(f"missing or unordered prior session for {target}")
-            # Some evening responses copy the next live bar into the
-            # unfinished daily slot as well as appending it under a late time.
-            if overnight and closes[i] is None:
-                for j in range(i + 1, len(times)):
-                    if (days[j] == target and times[j].hour >= 18
-                            and all(quote[k][i] == quote[k][j]
-                                    for k in ("open", "high", "low") if k in quote)):
-                        raise DataUnavailable(f"evening quote duplicated into {target}")
-
             prior = i - 1
             # DXY sometimes inserts an all-null Sunday before Monday.
             # Require Friday, or the prior session if Friday was closed.
@@ -203,6 +263,17 @@ def fetch_daily_bars(
                     raise DataUnavailable(f"missing prior session before {target}")
             if symbol in ("^GSPC", "^DJI") and days[prior] != previous_session(target):
                 raise DataUnavailable(f"unexpected prior session {days[prior]} for {target}")
+            if recover and days[prior] == previous_session(target) and closes[prior] is not None:
+                prior_closes.add(_price(closes[prior]))
+            # Some evening responses copy the next live bar into the
+            # unfinished daily slot as well as appending it under a late time.
+            if overnight and closes[i] is None:
+                for j in range(i + 1, len(times)):
+                    if (days[j] == target and times[j].hour >= 18
+                            and all(quote[k][i] == quote[k][j]
+                                    for k in ("open", "high", "low") if k in quote)):
+                        raise DataUnavailable(f"evening quote duplicated into {target}")
+
             if opens[i] is None or closes[prior] is None:
                 raise DataUnavailable(f"missing {target} open or {days[prior]} close")
             return [{"date": days[prior], "close": _price(closes[prior])},
@@ -232,8 +303,20 @@ def fetch_daily_bars(
             params = {**window, "interval": "1d", "includePrePost": "false"}
             return _chart_result(symbol, params, parse)
         except DataUnavailable:
-            if window == windows[-1]:
+            if window != windows[-1]:
+                continue
+            if not (recover and target and require_close and symbol in _INTRADAY_OPENS):
                 raise
+            saved = _saved_pair(symbol, target)
+            if saved:
+                if prior_closes and prior_closes != {saved[0]["close"]}:
+                    raise DataUnavailable(f"{symbol}: conflicting prior close for {target}")
+                logging.info("%s: using verified daytime opening pair for %s", symbol, target)
+                return saved
+            if len(prior_closes) != 1:
+                raise
+            return [{"date": previous_session(target), "close": next(iter(prior_closes))},
+                    {"date": target, "open": _intraday_open(symbol, target)}]
 
 
 def fetch_current_price(symbol: str) -> float:
@@ -296,7 +379,7 @@ def fetch_record(target_date: date) -> dict[str, str]:
                 bars = fetch_daily_bars(symbol, UTC, require_close=False, target=utc_day)
                 values = bitcoin_change_fields(bars, fetch_current_price(symbol))
             else:
-                bars = fetch_daily_bars(symbol, target=target_date)
+                bars = fetch_daily_bars(symbol, target=target_date, recover=True)
                 values = gap_fields(bars, target_date)
         except DataUnavailable as error:
             raise DataUnavailable(f"{label}: {error}") from error
