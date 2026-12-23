@@ -87,12 +87,15 @@ class SessionRecoveryTests(unittest.TestCase):
             self.assertTrue(all("interval=1d" in c.args[0] for c in get.call_args_list))
 
     def test_snapshot_only_in_daytime_and_no_bitcoin(self):
-        for iso in ("2026-12-22T09:34", "2026-12-22T17:00", "2026-12-25T12:00",
+        for iso in ("2026-12-22T08:44", "2026-12-22T17:00", "2026-12-25T12:00",
                     "2026-12-19T12:00"):
             self.assertIsNone(capture_opens.capture(datetime.fromisoformat(iso).replace(tzinfo=feed.TIMEZONE)))
-        good = chart(DXY, "1d", [stamp("2026-12-21"), stamp("2026-12-22")],
-                     [106.43, 106.182], [106.16, 106.1])
-        with patch.object(feed, "get_json", return_value=good) as get:
+        def good(url):
+            symbol = urlsplit(url).path.split("/")[-1]
+            return chart(symbol, "1d", [stamp("2026-12-21"), stamp("2026-12-22")],
+                         [106.43, 106.182], [106.16, 106.1])
+
+        with patch.object(feed, "get_json", side_effect=good) as get:
             saved = capture_opens.capture(datetime.fromisoformat("2026-12-22T16:15Z"))
             self.assertEqual(len(saved["bars"]), 8)
             self.assertFalse(any("BTC-USD" in c.args[0] for c in get.call_args_list))
@@ -110,6 +113,90 @@ class SessionRecoveryTests(unittest.TestCase):
             self.assertIsNone(feed._saved_pair(DXY, DAY))
         self.path.write_text("unreadable")
         self.assertIsNone(feed._saved_pair(DXY, DAY))
+
+    def test_accumulate_partial_reads_then_collect_only_bitcoin(self):
+        requested = []
+        missing = {"GC=F", "^DJI"}
+
+        def quotes(symbol, *, target):
+            requested.append(symbol)
+            if symbol in missing:
+                raise feed.DataUnavailable("delayed")
+            return [{"date": feed.previous_session(target), "close": 100.0},
+                    {"date": target, "open": 101.0}]
+
+        def stage(t):
+            requested.clear()
+            now = datetime.fromisoformat("2026-12-22T" + t).replace(tzinfo=feed.TIMEZONE)
+            data = capture_opens.capture(now, self.path)
+            self.path.write_text(json.dumps(data))
+            return data["bars"]
+
+        with patch.object(capture_opens, "fetch_daily_bars", side_effect=quotes):
+            first = stage("08:45")
+            self.assertEqual(set(requested), {"NQ=F", "^VIX", "GC=F", "^TNX", DXY, "CL=F"})
+            self.assertEqual(len(first), 5)
+            missing.remove("GC=F")
+            second = stage("09:45")
+            self.assertEqual(set(requested), {"^GSPC", "^DJI", "GC=F"})
+            self.assertEqual(len(second), 7)
+            self.assertEqual(stage("11:45"), second)
+            self.assertEqual(requested, ["^DJI"])
+            missing.clear()
+            last = stage("16:15")
+            self.assertEqual(requested, ["^DJI"])
+            self.assertEqual(len(last), 8)
+            self.assertEqual(last[DXY], first[DXY])
+            self.assertEqual(last["^GSPC"], second["^GSPC"])
+            self.assertEqual(stage("16:35"), last)
+            self.assertEqual(requested, [])
+
+        with patch.object(feed, "fetch_daily_bars") as daily, patch.object(
+                feed, "fetch_current_price", return_value=98.0) as current:
+            daily.side_effect = lambda *a, target, **kw: [{"date": target, "open": 100.0}]
+            row = feed.fetch_record(DAY)
+            self.assertEqual(daily.call_count, 1)
+            self.assertEqual(daily.call_args.args[0], "BTC-USD")
+            current.assert_called_once_with("BTC-USD")
+            self.assertEqual(row["bitcoin_change_pct"], "-2.000000")
+            for key, _, _ in feed.INSTRUMENTS:
+                if key != "bitcoin":
+                    self.assertEqual(row[key + "_gap_pct"], "1.000000")
+
+    def test_ny_clock_and_invalid_cached_items(self):
+        for day, hour in (("2026-07-08", 12), ("2026-12-22", 13)):
+            now = datetime.fromisoformat(f"{day}T{hour}:45Z")
+            target = date.fromisoformat(day)
+            with patch.object(capture_opens, "fetch_daily_bars", return_value=[
+                    {"date": feed.previous_session(target), "close": 10},
+                    {"date": target, "open": 11}]) as get:
+                data = capture_opens.capture(now)
+                self.assertEqual(get.call_count, 6)
+                data["bars"]["^GSPC"] = dict(data["bars"][DXY])  # too early
+                data["bars"]["^VIX"]["open"] = -1
+                data["bars"]["GC=F"]["captured_at"] = "2026-06-01T12:00Z"
+                self.path.write_text(json.dumps(data))
+                restored = feed.saved_openings(self.path, target)
+                self.assertEqual(set(restored), {"NQ=F", "^TNX", DXY, "CL=F"})
+                self.assertEqual(feed.saved_openings(self.path, feed.previous_session(target)), {})
+
+    def test_equity_early_close_and_futures_holiday_bar(self):
+        # Dec 24 is a short session, Dec 25 closed, Dec 28 the next regular open.
+        monday = date(2026, 12, 28)
+        self.assertTrue(feed.valid_previous_date("^GSPC", date(2026, 12, 24), monday))
+        self.assertFalse(feed.valid_previous_date("^DJI", date(2026, 12, 25), monday))
+        # A futures contract can supply a Monday bar on a cash-market holiday.
+        tuesday = date(2026, 9, 8)
+        labor_day = date(2026, 9, 7)
+        self.assertTrue(feed.valid_previous_date("NQ=F", labor_day, tuesday))
+        self.assertFalse(feed.valid_previous_date("^GSPC", labor_day, tuesday))
+        self.assertFalse(feed.valid_previous_date("NQ=F", date(2026, 9, 6), tuesday))
+        self.assertFalse(feed.valid_previous_date("NQ=F", date(2026, 9, 3), tuesday))
+
+    def test_wrong_instrument_cannot_seed_cache(self):
+        with patch.object(feed, "get_json", return_value=bad_daily(DXY)):
+            with self.assertRaisesRegex(feed.DataUnavailable, "unexpected daily instrument"):
+                feed.fetch_daily_bars("NQ=F", target=DAY)
 
     def test_sunday_night_is_not_a_weekday(self):
         with patch.object(feed, "get_json") as get:

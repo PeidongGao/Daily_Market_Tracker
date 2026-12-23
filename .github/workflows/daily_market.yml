@@ -41,15 +41,15 @@ jobs:
         env:
           TARGET_DATE: ${{ inputs.date }}
         run: python -m scripts.resolve_market_date
-      - name: Restore same-day backup if available
+      - name: Restore verified opening pairs for this trading date
         if: steps.market-date.outputs.date != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: .session-opens.json
-          key: market-opens-v1-${{ steps.market-date.outputs.date }}-latest
+          key: market-opens-v2-${{ steps.market-date.outputs.date }}-latest
           restore-keys: |
-            market-opens-v1-${{ steps.market-date.outputs.date }}-
+            market-opens-v2-${{ steps.market-date.outputs.date }}-
       - name: Fetch data and generate fingerprint
         if: steps.market-date.outputs.date != ''
         env:

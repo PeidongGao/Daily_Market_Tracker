@@ -147,18 +147,32 @@ The workflow's 02:15 UTC Tuesday–Saturday schedule remains a recovery fallback
 GitHub's native scheduled events can be delayed. See the
 [scheduler setup and credential instructions](automation/scheduler/README.md).
 
-The read-only `capture_opens.yml` job requests the eight non-Bitcoin pairs
-at 14:41 and 16:41 UTC on weekdays. It saves a dated Actions cache only
-between 09:35 and 17:00 New York time on a trading day. It never commits
-history, creates charts or samples Bitcoin.
+The read-only `capture_opens.yml` workflow accumulates opening pairs for
+one New York trading date. Scheduled times follow daylight saving time.
+These are retrieval times. Prices come from the instrument's daily bar,
+not from a spot quote at the time the job starts.
 
-The evening collector tries both Yahoo hosts and multiple daily windows.
-If a daily open is missing or overwritten by an evening quote, it can use a
-validated same-day backup. Without one it requires a verified prior daily
-close and matching 1-minute and 5-minute opens at the exact New York session
-start. Sunday futures and dollar-index opens require a daily observation.
-An unavailable or conflicting fallback fails visibly. No stale dates or
-later intraday prices are substituted. The usual Bitcoin window is unchanged.
+| New York time | Collection |
+| --- | --- |
+| 08:45 | Nasdaq-100, gold and WTI futures, VIX, ten-year yield and dollar index |
+| 09:45 | S&P 500 and Dow regular opens, plus any missing earlier pairs |
+| 11:45 and 16:15 | Retry missing pairs only, ending before the evening rollover |
+| 20:10 | Use verified pairs first, recover any gaps, sample Bitcoin and generate charts |
+
+The S&P 500 and Dow compare the prior regular close (normally 16:00,
+13:00 on an early close) with the 09:30 regular open. Overnight equity
+quotes are excluded. Futures use their own dated daily bars, including a
+valid weekday session on a cash-market holiday when supplied by the feed.
+
+Each capture restores the same date's cache, preserves earlier valid pairs
+and their capture times, and ignores out-of-window entries. No daytime
+job writes history, renders charts or samples Bitcoin. On a cache miss the
+evening collector tries both Yahoo hosts and multiple daily windows. If a
+daily open is missing or overwritten by an evening quote, it requires a
+verified prior daily close and matching 1-minute and 5-minute opens at the
+exact session start. Sunday futures and dollar-index opens require a daily
+observation. Unresolved gaps fail visibly.
+
 Regular NYSE holidays are listed
 in the code without an external calendar dependency; rare unplanned closures
 also fail visibly. Same-day observations collected before 20:10 New York time
