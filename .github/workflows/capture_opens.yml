@@ -1,12 +1,18 @@
 name: Save daytime market opens
 on:
   schedule:
-    # Two chances before the evening rollover. The script checks New York time.
-    - cron: "41 14,16 * * 1-5"
+    - cron: "45 8,9,11 * * 1-5"
+      timezone: "America/New_York"
+    - cron: "15 16 * * 1-5"
+      timezone: "America/New_York"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: daytime-market-opens
+  cancel-in-progress: false
 
 jobs:
   capture:
@@ -20,11 +26,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Read opening pairs without writing market history
+      - name: Check New York trading date and time
+        id: session
+        run: python scripts/capture_opens.py --date "$GITHUB_OUTPUT"
+      - name: Restore earlier observations for this date
+        if: steps.session.outputs.date != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .session-opens.json
+          key: market-opens-v2-${{ steps.session.outputs.date }}-latest
+          restore-keys: |
+            market-opens-v2-${{ steps.session.outputs.date }}-
+      - name: Fill missing opening pairs without writing market history
+        if: steps.session.outputs.date != ''
         id: snapshot
         run: python scripts/capture_opens.py .session-opens.json "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.snapshot.outputs.date != ''
         with:
           path: .session-opens.json
-          key: market-opens-v1-${{ steps.snapshot.outputs.date }}-${{ github.run_id }}
+          key: market-opens-v2-${{ steps.snapshot.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}

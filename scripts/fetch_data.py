@@ -193,30 +193,67 @@ def _intraday_open(symbol: str, target: date) -> float:
     return price
 
 
-def _saved_pair(symbol: str, target: date) -> list[dict[str, float | date]] | None:
-    """Accept only a pre-roll snapshot of the requested instrument and date."""
-    path = os.environ.get("SESSION_OPEN_FILE")
-    if not path or symbol not in _INTRADAY_OPENS:
-        return None
+def eligible_open(symbol: str, local: datetime) -> bool:
+    """Cash indices wait for their regular opens, even if overnight prices exist."""
+    start = clock_time(9, 45) if symbol in ("^GSPC", "^DJI") else clock_time(8, 45)
+    return symbol in _INTRADAY_OPENS and start <= local.time() < clock_time(17)
+
+
+def valid_previous_date(symbol: str, prior: date, target: date) -> bool:
+    previous = previous_session(target)
+    # Some contracts have a dated daily bar on a U.S. stock exchange holiday.
+    if symbol.endswith("=F") or symbol == "DX-Y.NYB":
+        return previous <= prior < target and prior.weekday() < 5
+    return prior == previous
+
+
+def saved_openings(path, target: date, *, as_of: datetime | None = None) -> dict:
+    """Keep only the requested date and each instrument's own valid capture time."""
     try:
         with open(path, encoding="utf-8") as stream:
             data = json.load(stream)
         captured = datetime.fromisoformat(data["captured_at"])
         if captured.tzinfo is None:
-            return None
+            return {}
         local = captured.astimezone(TIMEZONE)
         if (data["date"] != target.isoformat() or local.date() != target
-                or not clock_time(9, 35) <= local.time() < clock_time(17)):
-            return None
-        item = data["bars"][symbol]
-        prior = date.fromisoformat(item["previous_date"])
-        if prior != previous_session(target):
-            return None
-        return [{"date": prior, "close": _price(item["previous_close"])},
-                {"date": target, "open": _price(item["open"])}]
-    except (KeyError, ValueError, TypeError, OSError, OverflowError, DataUnavailable) as exc:
-        logging.warning("%s: no usable saved opening pair: %s", symbol, exc)
+                or not clock_time(8, 45) <= local.time() < clock_time(17)
+                or (as_of is not None and local > as_of)
+                or not isinstance(data["bars"], dict)):
+            return {}
+    except FileNotFoundError:
+        return {}
+    except (KeyError, ValueError, TypeError, OSError, OverflowError) as exc:
+        logging.warning("Ignoring unreadable session cache: %s", exc)
+        return {}
+
+    verified = {}
+    for symbol, item in data["bars"].items():
+        try:
+            stamp = datetime.fromisoformat(item["captured_at"])
+            if stamp.tzinfo is None:
+                continue
+            stamp = stamp.astimezone(TIMEZONE)
+            prior = date.fromisoformat(item["previous_date"])
+            if (stamp.date() != target or stamp > local or not eligible_open(symbol, stamp)
+                    or not valid_previous_date(symbol, prior, target)):
+                continue
+            verified[symbol] = {"captured_at": stamp.isoformat(), "previous_date": prior.isoformat(),
+                                "previous_close": _price(item["previous_close"]),
+                                "open": _price(item["open"])}
+        except (KeyError, ValueError, TypeError, OverflowError, DataUnavailable) as exc:
+            logging.warning("%s: ignoring invalid opening pair: %s", symbol, exc)
+    return verified
+
+
+def _saved_pair(symbol: str, target: date) -> list[dict[str, float | date]] | None:
+    path = os.environ.get("SESSION_OPEN_FILE")
+    item = saved_openings(path, target).get(symbol) if path else None
+    if not item:
         return None
+    logging.info("%s: using opening pair captured at %s", symbol, item["captured_at"])
+    return [{"date": date.fromisoformat(item["previous_date"]), "close": item["previous_close"]},
+            {"date": target, "open": item["open"]}]
 
 
 def fetch_daily_bars(
@@ -224,10 +261,13 @@ def fetch_daily_bars(
     *, target: date | None = None, recover: bool = False,
 ) -> list[dict[str, float | date]]:
     """Check the requested session before accepting a daily chart."""
-    prior_closes: set[float] = set()
+    prior_closes: set[tuple[date, float]] = set()
     overnight = symbol.endswith("=F") or symbol == "DX-Y.NYB"
 
     def parse(result):
+        reported_symbol = (result.get("meta") or {}).get("symbol")
+        if reported_symbol is not None and reported_symbol != symbol:
+            raise DataUnavailable(f"unexpected daily instrument {reported_symbol}")
         quote = result["indicators"]["quote"][0]
         timestamps = result.get("timestamp") or []
         opens = quote.get("open") or []
@@ -261,10 +301,11 @@ def fetch_daily_bars(
                 friday = target - timedelta(days=3)
                 if prior < 0 or days[prior] not in (friday, previous_session(target)):
                     raise DataUnavailable(f"missing prior session before {target}")
-            if symbol in ("^GSPC", "^DJI") and days[prior] != previous_session(target):
+            if (overnight or symbol in ("^GSPC", "^DJI")) and not valid_previous_date(
+                    symbol, days[prior], target):
                 raise DataUnavailable(f"unexpected prior session {days[prior]} for {target}")
-            if recover and days[prior] == previous_session(target) and closes[prior] is not None:
-                prior_closes.add(_price(closes[prior]))
+            if recover and closes[prior] is not None and valid_previous_date(symbol, days[prior], target):
+                prior_closes.add((days[prior], _price(closes[prior])))
             # Some evening responses copy the next live bar into the
             # unfinished daily slot as well as appending it under a late time.
             if overnight and closes[i] is None:
@@ -309,13 +350,14 @@ def fetch_daily_bars(
                 raise
             saved = _saved_pair(symbol, target)
             if saved:
-                if prior_closes and prior_closes != {saved[0]["close"]}:
+                if prior_closes and prior_closes != {(saved[0]["date"], saved[0]["close"])}:
                     raise DataUnavailable(f"{symbol}: conflicting prior close for {target}")
                 logging.info("%s: using verified daytime opening pair for %s", symbol, target)
                 return saved
             if len(prior_closes) != 1:
                 raise
-            return [{"date": previous_session(target), "close": next(iter(prior_closes))},
+            prior_date, prior_close = next(iter(prior_closes))
+            return [{"date": prior_date, "close": prior_close},
                     {"date": target, "open": _intraday_open(symbol, target)}]
 
 
@@ -379,7 +421,10 @@ def fetch_record(target_date: date) -> dict[str, str]:
                 bars = fetch_daily_bars(symbol, UTC, require_close=False, target=utc_day)
                 values = bitcoin_change_fields(bars, fetch_current_price(symbol))
             else:
-                bars = fetch_daily_bars(symbol, target=target_date, recover=True)
+                # Freeze earlier session observations before Yahoo rolls to a new bar.
+                bars = _saved_pair(symbol, target_date)
+                if not bars:
+                    bars = fetch_daily_bars(symbol, target=target_date, recover=True)
                 values = gap_fields(bars, target_date)
         except DataUnavailable as error:
             raise DataUnavailable(f"{label}: {error}") from error
