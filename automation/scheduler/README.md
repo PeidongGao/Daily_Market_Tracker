@@ -1,5 +1,10 @@
 # Daily scheduler
 
+On trading days the Worker also dispatches the read-only capture workflow
+at 08:45, 09:45, 11:45 and 16:15 New York time. GitHub cron remains an
+independent fallback. Both use the same date-specific cache and concurrency
+group. An active capture suppresses the duplicate dispatch.
+
 This scheduled-only Cloudflare Worker starts the existing GitHub Actions
 Python pipeline at 20:10 America/New_York on U.S. trading days, checks again
 at 20:15, and verifies the result at 20:20. A recovery attempt is made
@@ -9,19 +14,21 @@ than reporting success. An already-running job is not dispatched twice.
 At minutes 15, 20 and 25 of both 21:00 and 22:00 New York time the Worker repeats the same
 source, mirror and verification checks independently of GitHub cron delays.
 Complete days require no writes. The native GitHub schedules remain enabled.
-Before 20:10 the next day, a delayed native mirror run checks the previous
-trading session. The collector still skips these late runs to avoid assigning
-a fresh Bitcoin quote to a past session.
+The next calendar morning, 06:15/20/25 and 10:15/20/25 New York checks
+target yesterday, including Friday on Saturday. A delayed native run can
+also recover yesterday. For an incomplete session the automatic pipeline
+requires the BTC quote saved on that session's evening and rejects a missing
+or mismatched observation. Completed sessions need no new price. The mirror
+copies only from the exact completed source revision.
 
-Cloudflare cron expressions use UTC. The one configured expression fires at
-both possible Eastern offsets; the handler accepts only the correct New York
+Cloudflare cron expressions use UTC and cover both possible Eastern
+offsets. The handler accepts only the correct New York
 hour and rejects stale invocations. Its holiday policy is checked against the
 Python collector across 2020–2035 in the test suite. Half days retain the
 20:20 readiness target. Unexpected exchange closures remain visible failures,
 matching the existing pipeline.
 
-The Worker creates no HTTP route, database, queue or storage binding. Its sixteen
-weekday cron invocations fit Workers Free. Standard Ubuntu Actions runners
+The Worker creates no HTTP route, database, queue or storage binding. It uses four UTC cron expressions. Standard Ubuntu Actions runners
 remain free because both repositories are public. No paid plan is required;
 do not upgrade a Cloudflare subscription for this component. Shared account
 quotas and provider availability still apply; this is not a guaranteed deadline.
@@ -61,9 +68,8 @@ never overwritten; only future new dates automatically converge.
 
 Same-day collections started before 20:10 New York time carry the source label
 `Yahoo Finance (provisional)`. The Worker requests an evening snapshot even if
-that row and both figures already exist. On the same New York evening, the
-primary or native recovery refetches the observation and regenerates its PNG
-and SVG. The mirror waits for the final canonical commit. Manual retries and
+that row and both figures already exist. The primary or recovery run uses the saved evening BTC observation
+and regenerates the PNG and SVG. The mirror waits for the final canonical commit. Manual retries and
 historical backfills retain their existing-row behavior. Older rows have no
 collection-time marker and remain untouched.
 

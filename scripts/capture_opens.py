@@ -60,6 +60,10 @@ if __name__ == "__main__":
             raise DataUnavailable("capture ran past the session cutoff")
         path.write_text(json.dumps(snapshot), encoding="utf-8")
         print(f"Saved {len(snapshot['bars'])} opening pairs for {day}")
+        missing = [symbol for _, _, symbol in INSTRUMENTS
+                   if eligible_open(symbol, now) and symbol not in snapshot["bars"]]
+        if missing:
+            print("::warning::Missing eligible opening pairs for " + str(day) + ": " + ", ".join(missing))
         for symbol, item in snapshot["bars"].items():
             print(f"{symbol}: prior {item['previous_date']}, captured {item['captured_at']}")
         with open(sys.argv[2], "a", encoding="utf-8") as output:

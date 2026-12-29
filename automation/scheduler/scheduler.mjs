@@ -118,17 +118,32 @@ async function hasActiveRun(api, repo, workflow, branch) {
 
 export async function tick(env, timestamp, fetcher = fetch, now = Date.now()) {
   const when = newYorkTime(timestamp), current = newYorkTime(now);
+  const daytime = ([8, 9, 11].includes(when.hour) && when.minute === 45)
+    || (when.hour === 16 && when.minute === 15);
+  // Use the prior calendar day only. This also checks Friday on Saturday
+  // and a trading day followed by a holiday, even across Eastern DST.
+  const replay = [6, 10].includes(when.hour) && [15, 20, 25].includes(when.minute);
+  const date = replay ? iso(new Date(Date.parse(when.date + "T00:00:00Z") - 86400000)) : when.date;
   const primary = when.hour === 20 && [10, 15, 20].includes(when.minute);
   const recovery = [21, 22].includes(when.hour) && [15, 20, 25].includes(when.minute);
-  const deadline = (primary && when.minute === 20) || (recovery && when.minute === 25);
-  if (when.date !== current.date || !(primary || recovery) || !isMarketDay(when.date)) {
+  const deadline = (primary && when.minute === 20) || ((recovery || replay) && when.minute === 25);
+  if (when.date !== current.date || !(primary || recovery || daytime || replay)
+      || !isMarketDay(date) || (daytime && current.hour >= 17)
+      || (replay && current.hour >= 20)) {
     return { status: "skipped", date: when.date };
   }
   const sourceToken = env.SOURCE_GITHUB_TOKEN || env.GITHUB_TOKEN;
   const mirrorToken = env.MIRROR_GITHUB_TOKEN || env.GITHUB_TOKEN;
   if (!sourceToken || !mirrorToken) throw new Error("Missing GitHub scheduler secrets");
   const sourceApi = github(sourceToken, fetcher), mirrorApi = github(mirrorToken, fetcher);
-  const branch = env.BRANCH || "main", date = when.date;
+  const branch = env.BRANCH || "main";
+  if (daytime) {
+    if (await hasActiveRun(sourceApi, env.SOURCE_REPO, "capture_opens.yml", branch)) {
+      return { status: "capture_running", date };
+    }
+    await sourceApi(`/repos/${env.SOURCE_REPO}/actions/workflows/capture_opens.yml/dispatches`, { ref: branch });
+    return { status: "capture_dispatched", date };
+  }
   const source = await snapshot(sourceApi, env.SOURCE_REPO, branch, date);
   if (!source.complete) {
     if (await hasActiveRun(sourceApi, env.SOURCE_REPO, "daily_market.yml", branch)) {

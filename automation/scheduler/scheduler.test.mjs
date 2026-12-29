@@ -147,3 +147,65 @@ test("late recovery dispatches only missing stages and verifies exact outputs", 
   assert.equal((await tick(env, summer, m.fetcher, summer)).status, "source_dispatched");
   assert.equal(m.posts[0].body.inputs.date, "2026-07-17");
 });
+
+test("daytime attempts dispatch only the capture workflow for winter and summer", async () => {
+  for (const [date, offset] of [["2026-12-28", "-05:00"], ["2026-07-08", "-04:00"]]) {
+    for (const time of ["08:45", "09:45", "11:45", "16:15"]) {
+      const t = Date.parse(date + "T" + time + offset), m = mock();
+      assert.deepEqual(await tick(env, t, m.fetcher, t), {status: "capture_dispatched", date});
+      assert.equal(m.posts.length, 1);
+      assert.match(m.posts[0].url, /source\/actions\/workflows\/capture_opens.yml\/dispatches$/);
+      assert.deepEqual(m.posts[0].body, {ref:"main"});
+      const busy = mock({active:true});
+      assert.equal((await tick(env,t,busy.fetcher,t)).status, "capture_running");
+      assert.equal(busy.posts.length, 0);
+    }
+  }
+  for (const iso of ["2026-12-25T14:45Z", "2026-12-27T14:45Z", "2026-12-28T14:15Z"]) {
+    const t = Date.parse(iso), m = mock();
+    assert.equal((await tick(env,t,m.fetcher,t)).status, "skipped");
+    assert.equal(m.gets.length,0);
+  }
+});
+
+test("next morning replay uses yesterday only, including Friday or eve of a holiday", async () => {
+  for (const [iso, date] of [["2026-12-29T11:15Z","2026-12-28"], ["2026-12-25T15:15Z","2026-12-24"],
+                             ["2026-07-18T10:15Z","2026-07-17"], ["2026-07-09T14:20Z","2026-07-08"]]) {
+    const t = Date.parse(iso), m = mock();
+    assert.equal((await tick(env,t,m.fetcher,t)).status,"source_dispatched");
+    assert.deepEqual(m.posts[0].body.inputs,{date,evening_snapshot:true});
+  }
+  const t = Date.parse("2026-11-06T11:20Z"), m = mock({source:true});
+  assert.equal((await tick(env,t,m.fetcher,t)).status,"mirror_dispatched");
+  assert.deepEqual(m.posts[0].body.inputs,{date:"2026-11-05",source_ref:sourceCommit});
+  const done = mock({source:true,mirror:true});
+  assert.equal((await tick(env,t,done.fetcher,t)).status,"complete");
+  assert.equal(done.posts.length,0);
+  for (const iso of ["2026-12-26T11:15Z","2026-12-28T11:15Z"]) {
+    const u = Date.parse(iso), closed = mock();
+    assert.equal((await tick(env,u,closed.fetcher,u)).status,"skipped");
+    assert.equal(closed.gets.length,0);
+  }
+});
+
+test("deployed cron expressions cover each intended NY slot exactly once in both seasons", async () => {
+  const {readFileSync} = await import("node:fs");
+  const config = readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8");
+  const crons = JSON.parse(config.replace(/^\s*\/\/.*$/gm, "")).triggers.crons;
+  for (const [date, offset] of [["2026-12-28", "-05:00"], ["2026-07-17", "-04:00"]]) {
+    for (const clock of ["08:45","09:45","11:45","16:15","20:10","20:15","20:20",
+                         "21:15","21:20","21:25","22:15","22:20","22:25",
+                         "06:15","06:20","06:25","10:15","10:20","10:25"]) {
+      const next = ["06","10"].includes(clock.slice(0,2));
+      const t = new Date(Date.parse(date + "T" + clock + offset) + (next ? 86400000 : 0));
+      const matching = crons.filter(cron => {
+        const [mins,hours,,,week] = cron.split(" ");
+        const start = week === "TUE-SAT" ? 2 : 1;
+        return t.getUTCDay() >= start && t.getUTCDay() <= start+4
+          && mins.split(",").map(Number).includes(t.getUTCMinutes())
+          && hours.split(",").map(Number).includes(t.getUTCHours());
+      });
+      assert.equal(matching.length,1,t.toISOString());
+    }
+  }
+});

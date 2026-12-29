@@ -13,7 +13,12 @@
     "BRANCH": "main"
   },
   "triggers": {
-    // UTC covers both Eastern offsets; the handler accepts only 20:10/15/20 and 21/22:15/20/25 NY.
-    "crons": ["10,15,20,25 0,1,2,3 * * TUE-SAT"]
+    // Both Eastern offsets. The handler filters exact NY times and market dates.
+    "crons": [
+      "10,15,20,25 0,1,2,3 * * TUE-SAT",
+      "45 12,13,14,15,16 * * MON-FRI",
+      "15 20,21 * * MON-FRI",
+      "15,20,25 10,11,14,15 * * TUE-SAT"
+    ]
   }
 }
