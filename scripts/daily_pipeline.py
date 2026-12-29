@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
+import os
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from evening_quote import restore
 from fetch_data import MarketClosed, PROVISIONAL_SOURCE, SNAPSHOT_TIME, TIMEZONE, fetch_record
 from generate_fingerprint import generate
 from interactive_fingerprint import export_svg
@@ -54,8 +56,11 @@ def main(target_date: date | None = None, evening_snapshot: bool = False) -> int
     now = datetime.now(TIMEZONE)
     target_date = target_date or now.date()
     evening = target_date == now.date() and now.time() >= SNAPSHOT_TIME
-    if evening_snapshot and not evening:
-        logging.error("Evening collection requires the current New York date at or after 20:10.")
+    quote_file = os.getenv("EVENING_QUOTE_FILE") if evening_snapshot else None
+    recovery = (bool(quote_file) and target_date == now.date() - timedelta(days=1)
+                and now.time() < SNAPSHOT_TIME)
+    if evening_snapshot and not (evening or recovery):
+        logging.error("Evening collection outside the evening or next-day recovery window.")
         return 1
     date_text = target_date.isoformat()
     try:
@@ -80,7 +85,11 @@ def main(target_date: date | None = None, evening_snapshot: bool = False) -> int
         return 0
 
     try:
-        record = fetch_record(target_date)
+        if quote_file:
+            bitcoin = restore(Path(quote_file), target_date, now)
+            record = fetch_record(target_date, bitcoin=bitcoin)
+        else:
+            record = fetch_record(target_date)
     except MarketClosed as error:
         logging.info("Skipping %s: %s", date_text, error)
         return 0

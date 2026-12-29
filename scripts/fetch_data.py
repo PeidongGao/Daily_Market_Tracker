@@ -289,21 +289,28 @@ def fetch_daily_bars(
             if not i or days[i - 1] >= target or days != sorted(days):
                 raise DataUnavailable(f"missing or unordered prior session for {target}")
             prior = i - 1
-            # DXY sometimes inserts an all-null Sunday before Monday.
-            # Require Friday, or the prior session if Friday was closed.
-            if symbol == "DX-Y.NYB" and target.weekday() == 0 and days[prior].weekday() >= 5:
-                while prior >= 0 and days[prior].weekday() >= 5:
-                    prices = (quote[k][prior] for k in ("open", "high", "low", "close") if k in quote)
-                    volume = quote["volume"][prior] if "volume" in quote else None
-                    if any(price is not None for price in prices) or volume not in (None, 0):
-                        raise DataUnavailable(f"nonempty weekend quote on {days[prior]}")
-                    prior -= 1
-                friday = target - timedelta(days=3)
-                if prior < 0 or days[prior] not in (friday, previous_session(target)):
-                    raise DataUnavailable(f"missing prior session before {target}")
-            if (overnight or symbol in ("^GSPC", "^DJI")) and not valid_previous_date(
-                    symbol, days[prior], target):
-                raise DataUnavailable(f"unexpected prior session {days[prior]} for {target}")
+            # Yahoo can insert empty exchange holidays (e.g. VIX on
+            # Christmas) as well as empty weekends. Never jump across a
+            # missing trading session, partial quote or real futures bar.
+            previous = previous_session(target)
+            while prior >= 0 and days[prior] > previous:
+                day = days[prior]
+                if day.weekday() < 5 and not is_us_market_holiday(day):
+                    break
+                empty = (all(quote[k][prior] is None for k in ("open", "high", "low", "close")
+                             if k in quote)
+                         and ("volume" not in quote or quote["volume"][prior] in (None, 0)))
+                if not empty:
+                    if not (overnight and day.weekday() < 5 and opens[prior] is not None
+                            and closes[prior] is not None):
+                        raise DataUnavailable(f"unexpected nonempty or partial quote on {day}")
+                    _price(opens[prior])
+                    break
+                prior -= 1
+            if prior < 0 or not valid_previous_date(symbol, days[prior], target):
+                raise DataUnavailable(f"unexpected prior session for {target}")
+            if prior > 0 and days[prior - 1] == days[prior]:
+                raise DataUnavailable(f"duplicate prior session for {target}")
             if recover and closes[prior] is not None and valid_previous_date(symbol, days[prior], target):
                 prior_closes.add((days[prior], _price(closes[prior])))
             # Some evening responses copy the next live bar into the
@@ -406,7 +413,7 @@ def bitcoin_change_fields(
     }
 
 
-def fetch_record(target_date: date) -> dict[str, str]:
+def fetch_record(target_date: date, *, bitcoin: dict | None = None) -> dict[str, str]:
     """Fetch nine instruments and return one history.csv-compatible row."""
     if target_date.weekday() >= 5:
         raise MarketClosed(f"{target_date.isoformat()} is a weekend.")
@@ -416,7 +423,9 @@ def fetch_record(target_date: date) -> dict[str, str]:
     record = {"date": target_date.isoformat(), "source": "Yahoo Finance"}
     for key, label, symbol in INSTRUMENTS:
         try:
-            if key == "bitcoin":
+            if key == "bitcoin" and bitcoin is not None:
+                values = bitcoin
+            elif key == "bitcoin":
                 utc_day = datetime.now(UTC).date()
                 bars = fetch_daily_bars(symbol, UTC, require_close=False, target=utc_day)
                 values = bitcoin_change_fields(bars, fetch_current_price(symbol))

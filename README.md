@@ -149,6 +149,7 @@ GitHub's native scheduled events can be delayed. See the
 
 The read-only `capture_opens.yml` workflow accumulates opening pairs for
 one New York trading date. Scheduled times follow daylight saving time.
+Cloudflare dispatches each daytime slot independently of GitHub cron.
 These are retrieval times. Prices come from the instrument's daily bar,
 not from a spot quote at the time the job starts.
 
@@ -171,7 +172,18 @@ evening collector tries both Yahoo hosts and multiple daily windows. If a
 daily open is missing or overwritten by an evening quote, it requires a
 verified prior daily close and matching 1-minute and 5-minute opens at the
 exact session start. Sunday futures and dollar-index opens require a daily
-observation. Unresolved gaps fail visibly.
+observation. The collector skips an empty holiday or weekend placeholder
+only when it can verify the previous trading date. A missing regular close,
+partial holiday quote or conflicting session fails validation.
+
+At 20:10 the automatic workflow saves a dated BTC quote before dependency
+installation or fetching the other instruments. It keeps the first valid
+observation through retries. The logged quote timestamp and UTC open date
+identify the actual measurement window. A delayed native run and the next
+morning's 06:15 and 10:15 New York checks can complete the prior calendar
+day from that saved observation. They never use the new morning's spot
+price. If the evening observation was never saved or is invalid, recovery
+fails explicitly. Existing final rows remain untouched.
 
 Regular NYSE holidays are listed
 in the code without an external calendar dependency; rare unplanned closures
