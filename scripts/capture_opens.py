@@ -30,7 +30,7 @@ def capture(now: datetime, path: Path | None = None) -> dict | None:
         if key == "bitcoin" or symbol in bars or not eligible_open(symbol, local):
             continue
         try:
-            prior, current = fetch_daily_bars(symbol, target=day)
+            prior, current = fetch_daily_bars(symbol, target=day, recover=True)
         except DataUnavailable as error:
             logging.warning("%s: %s", symbol, error)
             continue

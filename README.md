@@ -167,14 +167,23 @@ valid weekday session on a cash-market holiday when supplied by the feed.
 
 Each capture restores the same date's cache, preserves earlier valid pairs
 and their capture times, and ignores out-of-window entries. No daytime
-job writes history, renders charts or samples Bitcoin. On a cache miss the
-evening collector tries both Yahoo hosts and multiple daily windows. If a
-daily open is missing or overwritten by an evening quote, it requires a
+job writes history, renders charts or samples Bitcoin. Daytime and evening
+attempts try both Yahoo hosts and multiple daily windows for missing pairs.
+If a daily open is missing or overwritten, the collector requires a
 verified prior daily close and matching 1-minute and 5-minute opens at the
 exact session start. Sunday futures and dollar-index opens require a daily
 observation. The collector skips an empty holiday or weekend placeholder
 only when it can verify the previous trading date. A missing regular close,
 partial holiday quote or conflicting session fails validation.
+
+A zero futures open is unavailable, even when the feed has a live price
+or a close. Each attempt checks all remaining instruments and reports the
+missing symbols together. Partial evening results use a separate dated
+cache so later retries can combine verified pairs as they arrive. An
+incomplete attempt still fails and cannot commit a partial row or chart.
+Additional GitHub recovery runs at 00:35 and 03:35 New York time Tuesday
+through Saturday check the prior calendar day only, including on holidays.
+They skip complete editions. Scheduled jobs can start late.
 
 At 20:10 the automatic workflow saves a dated BTC quote before dependency
 installation or fetching the other instruments. It keeps the first valid
