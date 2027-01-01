@@ -118,7 +118,8 @@ class SessionRecoveryTests(unittest.TestCase):
         requested = []
         missing = {"GC=F", "^DJI"}
 
-        def quotes(symbol, *, target):
+        def quotes(symbol, *, target, recover):
+            self.assertTrue(recover)
             requested.append(symbol)
             if symbol in missing:
                 raise feed.DataUnavailable("delayed")

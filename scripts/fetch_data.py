@@ -9,6 +9,7 @@ import math
 import os
 import time
 from datetime import UTC, date, datetime, time as clock_time, timedelta, tzinfo
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -176,7 +177,9 @@ def _intraday_open(symbol: str, target: date) -> float:
             meta = result["meta"]
             if meta["symbol"] != symbol or meta["dataGranularity"] != interval:
                 raise DataUnavailable("wrong intraday instrument or interval")
-            times = result["timestamp"]
+            times = result.get("timestamp") or []
+            if not times:
+                raise DataUnavailable(f"no {interval} bars for {start.isoformat()}")
             opens = result["indicators"]["quote"][0]["open"]
             if len(times) != len(opens) or times.count(stamp) != 1:
                 raise DataUnavailable(f"missing or duplicate opening minute {start.isoformat()}")
@@ -207,7 +210,16 @@ def valid_previous_date(symbol: str, prior: date, target: date) -> bool:
     return prior == previous
 
 
-def saved_openings(path, target: date, *, as_of: datetime | None = None) -> dict:
+def _valid_capture(local: datetime, target: date, recovery: bool) -> bool:
+    if recovery:
+        # After midnight, the job may still be resolving yesterday's exact daily bars.
+        return (datetime.combine(target, SNAPSHOT_TIME, TIMEZONE) <= local
+                < datetime.combine(target + timedelta(days=1), SNAPSHOT_TIME, TIMEZONE))
+    return local.date() == target and clock_time(8, 45) <= local.time() < clock_time(17)
+
+
+def saved_openings(path, target: date, *, as_of: datetime | None = None,
+                   recovery: bool = False) -> dict:
     """Keep only the requested date and each instrument's own valid capture time."""
     try:
         with open(path, encoding="utf-8") as stream:
@@ -216,8 +228,7 @@ def saved_openings(path, target: date, *, as_of: datetime | None = None) -> dict
         if captured.tzinfo is None:
             return {}
         local = captured.astimezone(TIMEZONE)
-        if (data["date"] != target.isoformat() or local.date() != target
-                or not clock_time(8, 45) <= local.time() < clock_time(17)
+        if (data["date"] != target.isoformat() or not _valid_capture(local, target, recovery)
                 or (as_of is not None and local > as_of)
                 or not isinstance(data["bars"], dict)):
             return {}
@@ -235,7 +246,9 @@ def saved_openings(path, target: date, *, as_of: datetime | None = None) -> dict
                 continue
             stamp = stamp.astimezone(TIMEZONE)
             prior = date.fromisoformat(item["previous_date"])
-            if (stamp.date() != target or stamp > local or not eligible_open(symbol, stamp)
+            if (not _valid_capture(stamp, target, recovery) or stamp > local
+                    or symbol not in _INTRADAY_OPENS
+                    or (not recovery and not eligible_open(symbol, stamp))
                     or not valid_previous_date(symbol, prior, target)):
                 continue
             verified[symbol] = {"captured_at": stamp.isoformat(), "previous_date": prior.isoformat(),
@@ -246,9 +259,11 @@ def saved_openings(path, target: date, *, as_of: datetime | None = None) -> dict
     return verified
 
 
-def _saved_pair(symbol: str, target: date) -> list[dict[str, float | date]] | None:
+def _saved_pair(symbol: str, target: date, recovered: dict | None = None) -> list[dict[str, float | date]] | None:
     path = os.environ.get("SESSION_OPEN_FILE")
     item = saved_openings(path, target).get(symbol) if path else None
+    if not item and recovered:
+        item = recovered.get(symbol)
     if not item:
         return None
     logging.info("%s: using opening pair captured at %s", symbol, item["captured_at"])
@@ -322,6 +337,8 @@ def fetch_daily_bars(
                                     for k in ("open", "high", "low") if k in quote)):
                         raise DataUnavailable(f"evening quote duplicated into {target}")
 
+            if symbol.endswith("=F") and opens[i] == 0:
+                raise DataUnavailable(f"zero futures open for {target}")
             if opens[i] is None or closes[prior] is None:
                 raise DataUnavailable(f"missing {target} open or {days[prior]} close")
             return [{"date": days[prior], "close": _price(closes[prior])},
@@ -364,8 +381,12 @@ def fetch_daily_bars(
             if len(prior_closes) != 1:
                 raise
             prior_date, prior_close = next(iter(prior_closes))
+            try:
+                opening = _intraday_open(symbol, target)
+            except DataUnavailable as error:
+                raise DataUnavailable(f"{symbol} {target}: daily open unavailable, {error}") from error
             return [{"date": prior_date, "close": prior_close},
-                    {"date": target, "open": _intraday_open(symbol, target)}]
+                    {"date": target, "open": opening}]
 
 
 def fetch_current_price(symbol: str) -> float:
@@ -413,6 +434,21 @@ def bitcoin_change_fields(
     }
 
 
+def _retain_pair(path: Path, target: date, recovered: dict, symbol: str, bars: list) -> None:
+    """Keep independent results even when other symbols are still unavailable."""
+    now = datetime.now(TIMEZONE)
+    if not _valid_capture(now, target, True):
+        return
+    recovered[symbol] = {
+        "previous_date": bars[0]["date"].isoformat(), "previous_close": bars[0]["close"],
+        "open": bars[1]["open"], "captured_at": now.isoformat(),
+    }
+    snapshot = {"date": target.isoformat(), "captured_at": now.isoformat(), "bars": recovered}
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(snapshot), encoding="utf-8")
+    temp.replace(path)
+
+
 def fetch_record(target_date: date, *, bitcoin: dict | None = None) -> dict[str, str]:
     """Fetch nine instruments and return one history.csv-compatible row."""
     if target_date.weekday() >= 5:
@@ -421,6 +457,12 @@ def fetch_record(target_date: date, *, bitcoin: dict | None = None) -> dict[str,
         raise MarketClosed(f"{target_date.isoformat()} is a scheduled U.S. market holiday.")
 
     record = {"date": target_date.isoformat(), "source": "Yahoo Finance"}
+    # The evening workflow has a separate cache. Never relax the daytime
+    # capture window or take a fresh BTC sample during a next-day replay.
+    cache = os.getenv("RECOVERED_OPEN_FILE") if bitcoin is not None else None
+    now = datetime.now(TIMEZONE)
+    recovered = saved_openings(cache, target_date, as_of=now, recovery=True) if cache else {}
+    unavailable = []
     for key, label, symbol in INSTRUMENTS:
         try:
             if key == "bitcoin" and bitcoin is not None:
@@ -430,15 +472,20 @@ def fetch_record(target_date: date, *, bitcoin: dict | None = None) -> dict[str,
                 bars = fetch_daily_bars(symbol, UTC, require_close=False, target=utc_day)
                 values = bitcoin_change_fields(bars, fetch_current_price(symbol))
             else:
-                # Freeze earlier session observations before Yahoo rolls to a new bar.
-                bars = _saved_pair(symbol, target_date)
+                bars = _saved_pair(symbol, target_date, recovered)
                 if not bars:
                     bars = fetch_daily_bars(symbol, target=target_date, recover=True)
+                    if cache:
+                        _retain_pair(Path(cache), target_date, recovered, symbol, bars)
                 values = gap_fields(bars, target_date)
         except DataUnavailable as error:
-            raise DataUnavailable(f"{label}: {error}") from error
+            logging.error("%s (%s): %s", label, symbol, error)
+            unavailable.append(symbol)
+            continue
         for field, value in values.items():
             record[f"{key}_{field}"] = f"{value:.6f}"
+    if unavailable:
+        raise DataUnavailable(f"{target_date}: missing or invalid prices for {', '.join(unavailable)}")
     return record
 
 
